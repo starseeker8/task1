@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>交互式树形图分析工具</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    
+    <!-- 配置Tailwind自定义颜色和字体 -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#3B82F6',
+                        secondary: '#10B981',
+                        accent: '#8B5CF6',
+                        neutral: '#64748B',
+                        light: '#F1F5F9',
+                        dark: '#1E293B'
+                    },
+                    fontFamily: {
+                        sans: ['Inter', 'system-ui', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .content-auto {
+                content-visibility: auto;
+            }
+            .node-transition {
+                transition: all 0.3s ease;
+            }
+            .line-transition {
+                transition: all 0.3s ease;
+            }
+            .drag-hover {
+                @apply ring-2 ring-primary ring-offset-2;
+            }
+            .tree-container {
+                min-height: 600px;
+            }
+            .node-dragging {
+                cursor: grabbing;
+                filter: brightness(0.95);
+            }
+            .factor-used {
+                @apply bg-gray-300 text-gray-500 cursor-not-allowed;
+            }
+            .factor-used i {
+                @apply text-gray-400;
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-50 font-sans text-dark">
+    <!-- 顶部导航栏 -->
+    <header class="bg-white shadow-md">
+        <div class="container mx-auto px-4 py-3 flex justify-between items-center">
+            <h1 class="text-2xl font-bold text-primary flex items-center">
+                <i class="fa fa-sitemap mr-2"></i>
+                树形结构分析工具
+            </h1>
+            <div class="flex items-center space-x-4">
+                <button id="reset-btn" class="bg-neutral hover:bg-neutral/80 text-white px-4 py-2 rounded-lg transition-all flex items-center">
+                    <i class="fa fa-refresh mr-2"></i>重置
+                </button>
+                <button id="reset-position-btn" class="bg-primary hover:bg-primary/80 text-white px-4 py-2 rounded-lg transition-all flex items-center">
+                    <i class="fa fa-arrows-alt mr-2"></i>重置位置
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- 主内容区 -->
+    <main class="container mx-auto px-4 py-6">
+        <div class="flex flex-col lg:flex-row gap-6">
+            <!-- 左侧：可拖动的因素 -->
+            <div class="w-full lg:w-1/4 bg-white rounded-xl shadow-lg p-5">
+                <h2 class="text-xl font-semibold mb-4 text-dark border-b pb-2">
+                    <i class="fa fa-list-ul mr-2 text-primary"></i>可拖动因素
+                </h2>
+                <p class="text-neutral text-sm mb-4">将下方因素拖放到右侧树形结构的框中</p>
+                
+                <div id="factors-container" class="grid grid-cols-1 gap-3">
+                    <!-- 可拖动的因素将在这里生成 -->
+                </div>
+            </div>
+            
+            <!-- 右侧：树形图区域 -->
+            <div class="w-full lg:w-3/4 bg-white rounded-xl shadow-lg p-5">
+                <h2 class="text-xl font-semibold mb-4 text-dark border-b pb-2">
+                    <i class="fa fa-tree mr-2 text-secondary"></i>树形结构
+                </h2>
+                <p class="text-neutral text-sm mb-4">拖动节点可调整位置，拖放因素到框中进行分析</p>
+                
+                <div class="tree-container flex justify-center items-start pt-8">
+                    <!-- 树形图将在这里绘制 -->
+                    <svg id="tree-svg" width="100%" height="600" class="w-full"></svg>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- 页脚 -->
+    <footer class="bg-dark text-white mt-8 py-6">
+        <div class="container mx-auto px-4 text-center">
+            <p>交互式树形图分析工具 &copy; 2023</p>
+        </div>
+    </footer>
+
+    <script>
+        // 定义因素列表
+        const factors = [
+            { id: 'bmi', name: 'BMI情况' },
+            { id: 'drinks', name: '每周喝含糖饮料频率' },
+            { id: 'taste', name: '口味偏向' },
+            { id: 'exercise', name: '每周喝酒频率' },
+            { id: 'sleep', name: '每周熬夜频率' },
+            { id: 'gender', name: '性别' }
+        ];
+        
+        // 定义树形结构 - 椭圆节点默认填充"否"
+        const treeStructure = {
+            id: 'root',
+            type: 'rectangle',
+            children: [
+                {
+                    id: 'level2-1',
+                    type: 'rectangle',
+                    children: [
+                        { id: 'level3-1', type: 'rectangle' },
+                        { id: 'level3-2', type: 'rectangle' }
+                    ]
+                },
+                {
+                    id: 'level2-2',
+                    type: 'rectangle',
+                    children: [
+                        { id: 'level3-3', type: 'ellipse', defaultText: '否' },
+                        { id: 'level3-4', type: 'rectangle' }
+                    ]
+                }
+            ]
+        };
+        
+        // 存储节点位置和连接信息
+        let nodes = {};
+        let connections = [];
+        let originalNodes = {}; // 存储初始位置，用于重置
+        let draggedNode = null;
+        let dragOffset = { x: 0, y: 0 };
+        
+        // SVG相关配置
+        const svgNS = "http://www.w3.org/2000/svg";
+        const nodeWidth = 120;
+        const nodeHeight = 50;
+        const levelSpacing = 120; // 层级之间的垂直距离（从上到下）
+        const siblingSpacing = 480; // 第二层节点之间的水平距离
+        const level3SiblingSpacing = 250; // 第三层节点之间的水平距离
+        
+        // DOM元素
+        const factorsContainer = document.getElementById('factors-container');
+        const treeSvg = document.getElementById('tree-svg');
+        const resetBtn = document.getElementById('reset-btn');
+        const resetPositionBtn = document.getElementById('reset-position-btn');
+        
+        // 初始化页面
+        function init() {
+            renderFactors();
+            calculateNodePositions(treeStructure, 480, 80); 
+            // 保存初始位置
+            originalNodes = JSON.parse(JSON.stringify(nodes));
+            renderTree();
+            setupEventListeners();
+        }
+        
+        // 渲染可拖动的因素
+        function renderFactors() {
+            factorsContainer.innerHTML = '';
+            
+            factors.forEach(factor => {
+                const factorEl = document.createElement('div');
+                factorEl.id = factor.id;
+                factorEl.className = 'bg-light hover:bg-gray-200 p-3 rounded-lg shadow-sm cursor-move transition-all flex items-center justify-between';
+                factorEl.draggable = true;
+                factorEl.innerHTML = `
+                    <span>${factor.name}</span>
+                    <i class="fa fa-arrows text-neutral"></i>
+                `;
+                
+                // 添加拖拽事件
+                factorEl.addEventListener('dragstart', (e) => {
+                    // 检查因素是否已被使用
+                    const isFactorUsed = Object.values(nodes).some(node => node.factor === factor.id);
+                    
+                    if (!isFactorUsed) {
+                        e.dataTransfer.setData('text/plain', factor.id);
+                        factorEl.classList.add('opacity-50');
+                    } else {
+                        e.preventDefault(); // 阻止已使用因素的拖拽
+                    }
+                });
+                
+                factorEl.addEventListener('dragend', () => {
+                    factorEl.classList.remove('opacity-50');
+                });
+                
+                factorsContainer.appendChild(factorEl);
+            });
+            
+            // 更新因素样式
+            updateFactorsStyle();
+        }
+        
+        // 更新因素样式（已使用的因素变灰色）
+        function updateFactorsStyle() {
+            factors.forEach(factor => {
+                const factorEl = document.getElementById(factor.id);
+                const isFactorUsed = Object.values(nodes).some(node => node.factor === factor.id);
+                
+                if (isFactorUsed) {
+                    factorEl.classList.add('factor-used');
+                    factorEl.draggable = false;
+                } else {
+                    factorEl.classList.remove('factor-used');
+                    factorEl.draggable = true;
+                }
+            });
+        }
+        
+        // 计算节点位置（递归）
+        function calculateNodePositions(node, x, y, level = 1) {
+            // 存储节点位置
+            nodes[node.id] = {
+                x,
+                y,
+                width: nodeWidth,
+                height: nodeHeight,
+                type: node.type,
+                factor: null, // 初始没有关联因素
+                defaultText: node.defaultText || null // 存储默认文本（如椭圆的"否"）
+            };
+            
+            // 如果有子节点，计算它们的位置
+            if (node.children && node.children.length > 0) {
+                // 根据层级选择不同的间距
+                const spacing = (level === 2) ? level3SiblingSpacing : siblingSpacing;
+                
+                const totalWidth = (node.children.length - 1) * spacing;
+                let startX = x - totalWidth / 2;
+                
+                node.children.forEach((child, index) => {
+                    const childX = startX + index * spacing;
+                    // 递归计算子节点位置，并将层级+1
+                    calculateNodePositions(child, childX, y + levelSpacing, level + 1);
+                    
+                    // 记录连接关系
+                    connections.push({
+                        from: node.id,
+                        to: child.id
+                    });
+                });
+            }
+        }
+        
+        // 渲染树形图
+        function renderTree() {
+            // 清空SVG
+            treeSvg.innerHTML = '';
+            
+            // 绘制连接线
+            connections.forEach(conn => {
+                const fromNode = nodes[conn.from];
+                const toNode = nodes[conn.to];
+                
+                // 计算线条起点和终点
+                const startX = fromNode.x;
+                const startY = fromNode.y + fromNode.height / 2;
+                const endX = toNode.x;
+                const endY = toNode.y - toNode.height / 2;
+                
+                // 创建路径
+                const line = document.createElementNS(svgNS, 'path');
+                
+                // 创建贝塞尔曲线（从上到下）
+                const controlY1 = startY + (endY - startY) / 3;
+                const controlY2 = endY - (endY - startY) / 3;
+                
+                const d = `M ${startX} ${startY} C ${startX} ${controlY1}, ${endX} ${controlY2}, ${endX} ${endY}`;
+                
+                line.setAttribute('d', d);
+                line.setAttribute('stroke', '#CBD5E1');
+                line.setAttribute('stroke-width', '2');
+                line.setAttribute('fill', 'none');
+                line.classList.add('line-transition');
+                line.id = `line-${conn.from}-${conn.to}`;
+                
+                treeSvg.appendChild(line);
+            });
+            
+            // 绘制节点
+            Object.keys(nodes).forEach(nodeId => {
+                const node = nodes[nodeId];
+                let element;
+                
+                // 根据节点类型创建不同的元素
+                if (node.type === 'rectangle') {
+                    element = document.createElementNS(svgNS, 'rect');
+                    element.setAttribute('width', node.width);
+                    element.setAttribute('height', node.height);
+                    element.setAttribute('rx', '6'); // 圆角
+                    element.setAttribute('ry', '6');
+                } else if (node.type === 'ellipse') {
+                    element = document.createElementNS(svgNS, 'ellipse');
+                    element.setAttribute('rx', node.width / 2);
+                    element.setAttribute('ry', node.height / 2);
+                }
+                
+                // 设置通用属性
+                const x = node.x;
+                const y = node.y;
+                
+                if (node.type === 'rectangle') {
+                    element.setAttribute('x', x - node.width / 2);
+                    element.setAttribute('y', y - node.height / 2);
+                } else if (node.type === 'ellipse') {
+                    element.setAttribute('cx', x);
+                    element.setAttribute('cy', y);
+                }
+                
+                // 设置样式
+                element.setAttribute('fill', '#F8FAFC');
+                element.setAttribute('stroke', '#94A3B8');
+                element.setAttribute('stroke-width', '2');
+                element.classList.add('node-transition', 'cursor-grab');
+                element.id = `node-${nodeId}`;
+                
+                // 椭圆节点设置不同的边框颜色以便区分
+                if (node.type === 'ellipse') {
+                    element.setAttribute('stroke', '#8B5CF6');
+                }
+                
+                // 添加到SVG
+                treeSvg.appendChild(element);
+                
+                // 创建文本元素
+                const text = document.createElementNS(svgNS, 'text');
+                text.setAttribute('x', x);
+                text.setAttribute('y', y);
+                text.setAttribute('text-anchor', 'middle');
+                text.setAttribute('dominant-baseline', 'middle');
+                text.setAttribute('font-size', '12');
+                text.setAttribute('fill', '#1E293B');
+                text.id = `text-${nodeId}`;
+                
+                // 显示内容优先级：拖放的因素 > 默认文本 > 空
+                if (node.factor) {
+                    text.textContent = factors.find(f => f.id === node.factor).name;
+                } else if (node.defaultText) {
+                    text.textContent = node.defaultText;
+                } else {
+                    text.textContent = '';
+                }
+                
+                treeSvg.appendChild(text);
+                
+                // 设置节点的拖放事件（因素拖放）
+                setupFactorDropEvents(element, nodeId);
+                
+                // 设置节点自身的拖动事件（位置调整）
+                setupNodeDragEvents(element, nodeId, text);
+            });
+        }
+        
+        // 为节点设置因素拖放事件
+        function setupFactorDropEvents(element, nodeId) {
+            // 阻止默认行为以允许拖放
+            ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+                element.addEventListener(eventName, preventDefaults, false);
+            });
+            
+            function preventDefaults(e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            
+            // 拖动进入节点
+            element.addEventListener('dragenter', () => {
+                if (!draggedNode) { // 只有当不是拖动节点本身时才显示高亮
+                    element.classList.add('drag-hover');
+                    element.setAttribute('stroke', '#3B82F6');
+                    element.setAttribute('stroke-width', '3');
+                }
+            });
+            
+            // 拖动离开节点
+            element.addEventListener('dragleave', () => {
+                if (!draggedNode) {
+                    element.classList.remove('drag-hover');
+                    // 恢复原始边框颜色
+                    const node = nodes[nodeId];
+                    element.setAttribute('stroke', node.type === 'ellipse' ? '#8B5CF6' : '#94A3B8');
+                    element.setAttribute('stroke-width', '2');
+                }
+            });
+            
+            // 放置元素
+            element.addEventListener('drop', (e) => {
+                if (draggedNode) return; // 如果正在拖动节点本身，则不处理因素放置
+                
+                const factorId = e.dataTransfer.getData('text/plain');
+                
+                // 检查因素是否已被使用
+                const isFactorUsed = Object.values(nodes).some(node => node.factor === factorId);
+                
+                if (!isFactorUsed) {
+                    // 关联因素到节点
+                    nodes[nodeId].factor = factorId;
+                    
+                    // 更新显示
+                    const textElement = document.getElementById(`text-${nodeId}`);
+                    textElement.textContent = factors.find(f => f.id === factorId).name;
+                    
+                    // 更新因素样式（变灰色）
+                    updateFactorsStyle();
+                    
+                    // 添加动画效果
+                    element.setAttribute('fill', '#EFF6FF');
+                    setTimeout(() => {
+                        element.setAttribute('fill', '#F8FAFC');
+                    }, 300);
+                }
+                
+                // 重置样式
+                element.classList.remove('drag-hover');
+                const node = nodes[nodeId];
+                element.setAttribute('stroke', node.type === 'ellipse' ? '#8B5CF6' : '#94A3B8');
+                element.setAttribute('stroke-width', '2');
+            });
+        }
+        
+        // 为节点设置自身拖动事件（用于调整位置）
+        function setupNodeDragEvents(element, nodeId, textElement) {
+            let isDragging = false;
+            
+            // 鼠标按下开始拖动
+            element.addEventListener('mousedown', (e) => {
+                if (e.target.tagName === 'text') return; // 点击文本不触发拖动
+                
+                isDragging = true;
+                draggedNode = nodeId;
+                element.classList.add('node-dragging');
+                element.classList.remove('cursor-grab');
+                element.classList.add('cursor-grabbing');
+                
+                // 计算鼠标在节点内的偏移量
+                const node = nodes[nodeId];
+                const svgRect = treeSvg.getBoundingClientRect();
+                
+                if (node.type === 'rectangle') {
+                    dragOffset.x = e.clientX - svgRect.left - (node.x - node.width / 2);
+                    dragOffset.y = e.clientY - svgRect.top - (node.y - node.height / 2);
+                } else {
+                    dragOffset.x = e.clientX - svgRect.left - node.x;
+                    dragOffset.y = e.clientY - svgRect.top - node.y;
+                }
+                
+                // 阻止事件冒泡，避免与因素拖放冲突
+                e.stopPropagation();
+            });
+            
+            // 鼠标移动时更新位置
+            document.addEventListener('mousemove', (e) => {
+                if (!isDragging || !draggedNode) return;
+                
+                const svgRect = treeSvg.getBoundingClientRect();
+                const node = nodes[draggedNode];
+                
+                // 计算新位置
+                let newX, newY;
+                
+                if (node.type === 'rectangle') {
+                    newX = e.clientX - svgRect.left - dragOffset.x + node.width / 2;
+                    newY = e.clientY - svgRect.top - dragOffset.y + node.height / 2;
+                } else {
+                    newX = e.clientX - svgRect.left - dragOffset.x;
+                    newY = e.clientY - svgRect.top - dragOffset.y;
+                }
+                
+                // 更新节点位置
+                node.x = newX;
+                node.y = newY;
+                
+                // 更新元素位置
+                if (node.type === 'rectangle') {
+                    element.setAttribute('x', newX - node.width / 2);
+                    element.setAttribute('y', newY - node.height / 2);
+                } else {
+                    element.setAttribute('cx', newX);
+                    element.setAttribute('cy', newY);
+                }
+                
+                // 更新文本位置
+                textElement.setAttribute('x', newX);
+                textElement.setAttribute('y', newY);
+                
+                // 更新相关连接线
+                updateConnectedLines(draggedNode);
+            });
+            
+            // 鼠标释放结束拖动
+            document.addEventListener('mouseup', () => {
+                if (isDragging && draggedNode) {
+                    isDragging = false;
+                    element.classList.remove('node-dragging');
+                    element.classList.remove('cursor-grabbing');
+                    element.classList.add('cursor-grab');
+                    draggedNode = null;
+                }
+            });
+            
+            // 鼠标离开SVG区域结束拖动
+            treeSvg.addEventListener('mouseleave', () => {
+                if (isDragging && draggedNode) {
+                    isDragging = false;
+                    element.classList.remove('node-dragging');
+                    element.classList.remove('cursor-grabbing');
+                    element.classList.add('cursor-grab');
+                    draggedNode = null;
+                }
+            });
+        }
+        
+        // 更新与指定节点相关的所有连接线
+        function updateConnectedLines(nodeId) {
+            // 更新从该节点出发的连接线
+            connections.forEach(conn => {
+                if (conn.from === nodeId || conn.to === nodeId) {
+                    const fromNode = nodes[conn.from];
+                    const toNode = nodes[conn.to];
+                    const line = document.getElementById(`line-${conn.from}-${conn.to}`);
+                    
+                    if (line) {
+                        // 计算新的线条路径
+                        const startX = fromNode.x;
+                        const startY = fromNode.y + fromNode.height / 2;
+                        const endX = toNode.x;
+                        const endY = toNode.y - toNode.height / 2;
+                        
+                        const controlY1 = startY + (endY - startY) / 3;
+                        const controlY2 = endY - (endY - startY) / 3;
+                        
+                        const d = `M ${startX} ${startY} C ${startX} ${controlY1}, ${endX} ${controlY2}, ${endX} ${endY}`;
+                        line.setAttribute('d', d);
+                    }
+                }
+            });
+        }
+        
+        // 设置其他事件监听器
+        function setupEventListeners() {
+            // 重置按钮 - 清除所有因素
+            resetBtn.addEventListener('click', () => {
+                // 清除所有节点关联的因素，但保留位置和椭圆的默认文本
+                Object.keys(nodes).forEach(nodeId => {
+                    nodes[nodeId].factor = null;
+                });
+                
+                // 更新因素样式
+                updateFactorsStyle();
+                
+                // 重新渲染树形图
+                renderTree();
+                
+                // 添加重置动画
+                resetBtn.classList.add('scale-95');
+                setTimeout(() => {
+                    resetBtn.classList.remove('scale-95');
+                }, 200);
+            });
+            
+            // 重置位置按钮 - 恢复初始位置
+            resetPositionBtn.addEventListener('click', () => {
+                // 恢复初始位置，但保留已添加的因素
+                const factors = {};
+                Object.keys(nodes).forEach(nodeId => {
+                    factors[nodeId] = nodes[nodeId].factor;
+                });
+                
+                // 恢复原始位置
+                nodes = JSON.parse(JSON.stringify(originalNodes));
+                
+                // 恢复因素关联
+                Object.keys(factors).forEach(nodeId => {
+                    if (factors[nodeId]) {
+                        nodes[nodeId].factor = factors[nodeId];
+                    }
+                });
+                
+                // 重新渲染树形图
+                renderTree();
+                
+                // 添加按钮动画
+                resetPositionBtn.classList.add('scale-95');
+                setTimeout(() => {
+                    resetPositionBtn.classList.remove('scale-95');
+                }, 200);
+            });
+            
+            // 双击节点可以清除已关联的因素（椭圆节点会恢复为"否"）
+            treeSvg.addEventListener('dblclick', (e) => {
+                if (e.target.tagName === 'text' || e.target.tagName === 'rect' || e.target.tagName === 'ellipse') {
+                    const nodeElement = e.target.closest('[data-node-id]') || 
+                                      (e.target.tagName !== 'svg' ? e.target : null);
+                    
+                    if (nodeElement && nodeElement.id.startsWith('node-')) {
+                        const nodeId = nodeElement.id.replace('node-', '');
+                        if (nodes[nodeId].factor) {
+                            nodes[nodeId].factor = null;
+                            const textElement = document.getElementById(`text-${nodeId}`);
+                            textElement.textContent = nodes[nodeId].defaultText || '';
+                            
+                            // 更新因素样式
+                            updateFactorsStyle();
+                            
+                            // 添加清除动画
+                            nodeElement.setAttribute('fill', '#FEF2F2');
+                            setTimeout(() => {
+                                nodeElement.setAttribute('fill', '#F8FAFC');
+                            }, 300);
+                        }
+                    }
+                }
+            });
+        }
+        
+        // 页面加载完成后初始化
+        document.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
